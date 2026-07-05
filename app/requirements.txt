@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+torch
+torchvision
+websockets
+xgboost
+joblib
+numpy
+pandas
+scipy
+scikit-learn
