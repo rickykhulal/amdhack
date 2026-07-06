@@ -13,6 +13,16 @@ const AudioEngine = (function () {
   let reconnectDelayMs = 1000;
   let reconnectEnabled = false;
 
+  let visualizer = null;
+  let visualizerRafId = null;
+  let visualizerCanvas = null;
+  let visualizerCtx = null;
+  let waveformHistory = [];
+  let currentFrequency = 100;
+  let targetFrequency = 100;
+  let currentState = 'healthy';
+  let prefersReducedMotion = false;
+
   function emitTelemetryHook(name, payload) {
     const handler = telemetrySocketHandlers[name];
     if (typeof handler === 'function') {
@@ -136,6 +146,139 @@ const AudioEngine = (function () {
     masterGain = audioCtx.createGain();
     masterGain.gain.value = 0.8;
     masterGain.connect(audioCtx.destination);
+    prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    initVisualizer();
+  }
+
+  function initVisualizer() {
+    visualizerCanvas = document.getElementById('waveform-canvas');
+    if (!visualizerCanvas) return;
+
+    visualizerCtx = visualizerCanvas.getContext('2d');
+    resizeVisualizer();
+    window.addEventListener('resize', resizeVisualizer);
+    startVisualizerLoop();
+  }
+
+  function resizeVisualizer() {
+    if (!visualizerCanvas) return;
+    const rect = visualizerCanvas.getBoundingClientRect();
+    visualizerCanvas.width = rect.width * window.devicePixelRatio;
+    visualizerCanvas.height = rect.height * window.devicePixelRatio;
+    visualizerCtx.scale(window.devicePixelRatio, window.devicePixelRatio);
+  }
+
+  function getStateColor(state) {
+    const colors = {
+      'healthy': { r: 45, g: 212, b: 167 },
+      'memory_bound': { r: 245, g: 166, b: 35 },
+      'comms_bound': { r: 139, g: 127, b: 217 },
+      'power_throttled': { r: 228, g: 65, b: 58 }
+    };
+    return colors[state] || colors['healthy'];
+  }
+
+  function startVisualizerLoop() {
+    if (prefersReducedMotion) {
+      drawFlatLine();
+      return;
+    }
+
+    function loop() {
+      drawWaveform();
+      visualizerRafId = requestAnimationFrame(loop);
+    }
+    loop();
+  }
+
+  function drawFlatLine() {
+    if (!visualizerCtx || !visualizerCanvas) return;
+    const width = visualizerCanvas.width / window.devicePixelRatio;
+    const height = visualizerCanvas.height / window.devicePixelRatio;
+    visualizerCtx.fillStyle = '#060609';
+    visualizerCtx.fillRect(0, 0, width, height);
+    const color = getStateColor(currentState);
+    visualizerCtx.strokeStyle = `rgba(${color.r}, ${color.g}, ${color.b}, 0.8)`;
+    visualizerCtx.lineWidth = 2;
+    visualizerCtx.shadowColor = `rgba(${color.r}, ${color.g}, ${color.b}, 0.6)`;
+    visualizerCtx.shadowBlur = 8;
+    visualizerCtx.beginPath();
+    visualizerCtx.moveTo(0, height / 2);
+    visualizerCtx.lineTo(width, height / 2);
+    visualizerCtx.stroke();
+  }
+
+  function drawWaveform() {
+    if (!visualizerCtx || !visualizerCanvas) return;
+
+    const width = visualizerCanvas.width / window.devicePixelRatio;
+    const height = visualizerCanvas.height / window.devicePixelRatio;
+    const centerY = height / 2;
+
+    currentFrequency += (targetFrequency - currentFrequency) * 0.08;
+
+    const freqNorm = (currentFrequency - 100) / 250;
+    const amplitude = height * 0.35 * (0.4 + freqNorm * 0.6);
+
+    waveformHistory.push({
+      freq: currentFrequency,
+      time: Date.now(),
+      amplitude: amplitude
+    });
+
+    const maxAge = 600;
+    const now = Date.now();
+    waveformHistory = waveformHistory.filter(p => now - p.time < maxAge);
+
+    visualizerCtx.fillStyle = 'rgba(6, 6, 9, 0.15)';
+    visualizerCtx.fillRect(0, 0, width, height);
+
+    const color = getStateColor(currentState);
+
+    visualizerCtx.strokeStyle = `rgba(${color.r}, ${color.g}, ${color.b}, 0.3)`;
+    visualizerCtx.lineWidth = 6;
+    visualizerCtx.shadowColor = `rgba(${color.r}, ${color.g}, ${color.b}, 0)`;
+    visualizerCtx.shadowBlur = 0;
+    drawTraceLine(width, height, centerY, true);
+
+    visualizerCtx.strokeStyle = `rgba(${color.r}, ${color.g}, ${color.b}, 0.6)`;
+    visualizerCtx.lineWidth = 2;
+    visualizerCtx.shadowColor = `rgba(${color.r}, ${color.g}, ${color.b}, 0.8)`;
+    visualizerCtx.shadowBlur = 12;
+    drawTraceLine(width, height, centerY, false);
+
+    visualizerCtx.strokeStyle = `rgba(${color.r}, ${color.g}, ${color.b}, 1)`;
+    visualizerCtx.lineWidth = 1;
+    visualizerCtx.shadowColor = `rgba(${color.r}, ${color.g}, ${color.b}, 0.4)`;
+    visualizerCtx.shadowBlur = 4;
+    drawTraceLine(width, height, centerY, false);
+  }
+
+  function drawTraceLine(width, height, centerY, isGlow) {
+    if (waveformHistory.length < 2) return;
+
+    const sliceWidth = width / 300;
+    const now = Date.now();
+
+    visualizerCtx.beginPath();
+
+    for (let i = 0; i < waveformHistory.length; i++) {
+      const point = waveformHistory[i];
+      const x = (i) * sliceWidth;
+      const age = (now - point.time) / 600;
+      const fadeOut = 1 - age;
+      const amplitude = point.amplitude * fadeOut;
+      const phase = (point.freq / 100) * Math.PI * 2;
+      const y = centerY + Math.sin(phase + i * 0.15) * amplitude;
+
+      if (i === 0) {
+        visualizerCtx.moveTo(x, y);
+      } else {
+        visualizerCtx.lineTo(x, y);
+      }
+    }
+
+    visualizerCtx.stroke();
   }
 
   function setMasterVolume(vol) {
@@ -165,6 +308,8 @@ const AudioEngine = (function () {
     heartbeatOsc.connect(heartbeatGain);
     heartbeatGain.connect(masterGain);
     heartbeatOsc.start();
+    currentFrequency = 100;
+    targetFrequency = 100;
   }
 
   function stopHeartbeat() {
@@ -185,15 +330,17 @@ const AudioEngine = (function () {
       clearInterval(clickInterval);
       clickInterval = null;
     }
+    waveformHistory = [];
   }
 
   function updateHeartbeat(telemetry) {
     if (!heartbeatOsc || !audioCtx) return;
     const { memBandwidthPct, state } = telemetry;
-    const targetFreq = 100 + (memBandwidthPct / 100 * 150);
+    targetFrequency = 100 + (memBandwidthPct / 100 * 150);
+    currentState = state || 'healthy';
 
     if (memBandwidthPct > 80 && state === 'comms_bound') {
-      heartbeatOsc.frequency.setTargetAtTime(targetFreq, audioCtx.currentTime, 0.05);
+      heartbeatOsc.frequency.setTargetAtTime(targetFrequency, audioCtx.currentTime, 0.05);
       if (!clickInterval) {
         clickInterval = setInterval(() => {
           if (!audioCtx || isMuted) return;
@@ -210,13 +357,13 @@ const AudioEngine = (function () {
         }, 150 + Math.random() * 100);
       }
     } else if (memBandwidthPct > 80) {
-      heartbeatOsc.frequency.setTargetAtTime(targetFreq, audioCtx.currentTime, 0.05);
+      heartbeatOsc.frequency.setTargetAtTime(targetFrequency, audioCtx.currentTime, 0.05);
       if (!jitterInterval) {
         jitterInterval = setInterval(() => {
           if (!heartbeatOsc || !audioCtx) return;
           const severity = (memBandwidthPct - 80) / 20;
           const jitter = (Math.random() - 0.5) * 40 * severity;
-          heartbeatOsc.frequency.setTargetAtTime(targetFreq + jitter, audioCtx.currentTime, 0.01);
+          heartbeatOsc.frequency.setTargetAtTime(targetFrequency + jitter, audioCtx.currentTime, 0.01);
         }, 50);
       }
     } else {
@@ -228,7 +375,7 @@ const AudioEngine = (function () {
         clearInterval(clickInterval);
         clickInterval = null;
       }
-      heartbeatOsc.frequency.setTargetAtTime(targetFreq, audioCtx.currentTime, 0.05);
+      heartbeatOsc.frequency.setTargetAtTime(targetFrequency, audioCtx.currentTime, 0.05);
     }
   }
 
@@ -253,7 +400,6 @@ const AudioEngine = (function () {
   function playIssueDetected() {
     if (!audioCtx) return;
     const t = audioCtx.currentTime;
-
     createOneShotOsc('sine', 440, t, 0.25, 0.01, 0.15, 0.05);
     createOneShotOsc('sine', 550, t + 0.4, 0.25, 0.01, 0.15, 0.05);
     createOneShotOsc('sine', 550, t + 0.7, 3.5, 0.01, 0.15, 1.2);
@@ -347,6 +493,10 @@ const AudioEngine = (function () {
       telemetrySocket = null;
     }
     setConnectionStatus({ status: 'disconnected', url: telemetrySocketUrl });
+    if (visualizerRafId) {
+      cancelAnimationFrame(visualizerRafId);
+      visualizerRafId = null;
+    }
   }
 
   return {

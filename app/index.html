@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>BlackBox AI - Audio Monitor</title>
+  <title>BlackBox AI — GPU Telemetry Monitor</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,35 +12,35 @@
   </div>
 
   <div class="container">
-    <h1>BLACKBOX AI</h1>
-    <p class="subtitle">GPU Audio Monitor // Sonification Test Suite</p>
+    <h1>BlackBox AI</h1>
+    <p class="subtitle">GPU Telemetry Sonification System</p>
 
-    <div class="section">
-      <div class="section-title">Master Control</div>
+    <div class="module">
+      <div class="module-header">Master Control</div>
       <div class="btn-group">
         <button class="btn" id="start-hum-btn">Start Hum</button>
         <button class="btn btn-danger" id="stop-hum-btn">Stop Hum</button>
       </div>
-      <div style="margin-top: 12px;">
+      <div class="controls-row">
         <div class="volume-control">
-          <span style="font-size: 0.7rem; color: #666;">VOL</span>
+          <span class="volume-label">Vol</span>
           <input type="range" id="volume-slider" min="0" max="100" value="80">
           <span class="volume-value" id="volume-value">80%</span>
         </div>
-        <div class="btn-group" style="margin-top: 12px;">
-          <button class="btn" id="mute-btn">Mute</button>
-          <button class="btn btn-warning" id="connect-ws-btn">Connect to Backend</button>
-        </div>
       </div>
-      <div class="status-line" style="margin-top: 12px;">
+      <div class="btn-group" style="margin-top: 14px;">
+        <button class="btn" id="mute-btn">Mute</button>
+        <button class="btn btn-warning" id="connect-ws-btn">Connect to Backend</button>
+      </div>
+      <div class="status-indicator">
         <span class="label">WebSocket</span>
         <span class="value" id="ws-status-value">disconnected</span>
       </div>
     </div>
 
-    <div class="section">
-      <div class="section-title">CSV Injections</div>
-      <div class="telemetry-display">
+    <div class="module">
+      <div class="module-header">Live Telemetry</div>
+      <div class="telemetry-grid">
         <div class="metric">
           <div class="metric-label">Compute Util</div>
           <div class="metric-value" id="display-compute">0%</div>
@@ -54,13 +54,13 @@
           <div class="metric-value" id="display-power">0W</div>
         </div>
       </div>
-      <div class="status-line" style="margin-bottom: 12px;">
+      <div class="status-indicator">
         <span class="label">Live State</span>
-        <span class="value" id="live-state-value">healthy</span>
+        <span class="state-badge" id="live-state-value">healthy</span>
         <span class="label" style="margin-left: 16px;">Confidence</span>
-        <span class="value" id="live-confidence-value">0.00</span>
+        <span class="confidence-value" id="live-confidence-value">0.00</span>
       </div>
-      <div class="btn-group">
+      <div class="btn-group" style="margin-top: 14px;">
         <button class="btn" id="inject-healthy-btn">Inject Healthy</button>
         <button class="btn" id="inject-memory-btn">Inject Memory Bound</button>
         <button class="btn" id="inject-comms-btn">Inject Comms Bound</button>
@@ -68,8 +68,26 @@
       </div>
     </div>
 
-    <div class="section">
-      <div class="section-title">Event Sounds (Flow Order)</div>
+    <div class="module">
+      <div class="module-header">Waveform Monitor</div>
+      <div class="oscilloscope">
+        <div class="oscilloscope-bezel">
+          <canvas id="waveform-canvas"></canvas>
+        </div>
+        <div class="oscilloscope-calibration">
+          <span>0ms</span>
+          <span>50ms</span>
+          <span>100ms</span>
+          <span>150ms</span>
+          <span>200ms</span>
+          <span>250ms</span>
+          <span>300ms</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="module">
+      <div class="module-header">Event Sounds</div>
       <div class="btn-group">
         <button class="btn" id="issue-detected-btn">Issue Detected</button>
         <button class="btn" id="processing-btn">Processing</button>
@@ -79,9 +97,11 @@
       </div>
     </div>
 
-    <div class="section">
-      <div class="section-title">Event Log</div>
-      <div id="event-log" style="background:#0a0a0f;border:1px solid #1a1a24;padding:10px 14px;border-radius:2px;font-size:0.7rem;max-height:180px;overflow-y:auto;font-family:inherit;color:#00ffaa;"></div>
+    <div class="module">
+      <div class="module-header">Event Log</div>
+      <div id="event-log" class="event-log">
+        <div class="empty-state">Waiting for events…</div>
+      </div>
     </div>
   </div>
 
@@ -130,18 +150,54 @@
       if (!nextUrl) {
         return;
       }
-
       backendBaseUrl = nextUrl.replace(/\/$/, '');
       localStorage.setItem('blackboxBackendBaseUrl', backendBaseUrl);
     }
 
-    function log(msg) {
+    function getStateClass(state) {
+      const map = {
+        'healthy': '',
+        'memory_bound': 'memory-bound',
+        'comms_bound': 'comms-bound',
+        'power_throttled': 'power-throttled'
+      };
+      return map[state] || '';
+    }
+
+    function updateLiveStateBadge(state, isAnomaly) {
+      liveStateValue.className = 'state-badge';
+      const stateClass = getStateClass(state);
+      if (stateClass) {
+        liveStateValue.classList.add(stateClass);
+      }
+      const displayState = state.replace(/_/g, ' ');
+      liveStateValue.textContent = displayState;
+      if (isAnomaly && state !== 'healthy') {
+        liveStateValue.classList.add('anomaly');
+      }
+    }
+
+    function log(msg, type) {
+      const existingEmpty = eventLog.querySelector('.empty-state');
+      if (existingEmpty) {
+        existingEmpty.remove();
+      }
       const now = new Date();
       const ts = now.toTimeString().split(' ')[0];
-      const div = document.createElement('div');
-      div.style.marginBottom = '4px';
-      div.textContent = ts + ' — ' + msg;
-      eventLog.appendChild(div);
+      const entry = document.createElement('div');
+      entry.className = 'log-entry';
+      const tsSpan = document.createElement('span');
+      tsSpan.className = 'log-timestamp';
+      tsSpan.textContent = ts;
+      const msgSpan = document.createElement('span');
+      msgSpan.className = 'log-message';
+      if (type) {
+        msgSpan.classList.add('state-' + type);
+      }
+      msgSpan.textContent = msg;
+      entry.appendChild(tsSpan);
+      entry.appendChild(msgSpan);
+      eventLog.appendChild(entry);
       eventLog.scrollTop = eventLog.scrollHeight;
     }
 
@@ -150,7 +206,8 @@
       displayMem.textContent = `${Math.round(telemetry.memBandwidthPct ?? 0)}%`;
       displayPower.textContent = `${Math.round(telemetry.powerW ?? 0)}W`;
       if (telemetry.state) {
-        liveStateValue.textContent = telemetry.state;
+        const isAnomaly = telemetry.state !== 'healthy';
+        updateLiveStateBadge(telemetry.state, isAnomaly);
       }
       if (telemetry.confidence !== undefined) {
         liveConfidenceValue.textContent = Number(telemetry.confidence).toFixed(2);
@@ -167,7 +224,6 @@
     function probeBackend() {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 1500);
-
       return fetch(`${backendBaseUrl}/`, {
         method: 'GET',
         signal: controller.signal
@@ -187,7 +243,6 @@
       const computeUtil = Math.max(0, preset.computeUtil + wobble);
       const memBandwidthPct = Math.max(0, Math.min(100, preset.memBandwidthPct + Math.sin(demoPhase / 5) * 6));
       const powerW = Math.max(0, preset.powerW + Math.cos(demoPhase / 7) * 5);
-
       return {
         computeUtil,
         memBandwidthPct,
@@ -202,16 +257,16 @@
       stopDemoMode();
       wsConnected = false;
       setWsStatus('demo');
+      AudioEngine.initAudio();
       AudioEngine.startHeartbeat();
-      log(reason || 'Demo telemetry active');
+      log(reason || 'Demo telemetry active', 'healthy');
 
       demoTimer = setInterval(() => {
         const telemetry = buildDemoTelemetry(demoState);
         if (demoState !== lastDemoState && demoState !== 'healthy') {
           AudioEngine.playIssueDetected();
-          log(`Demo state transition: ${lastDemoState} → ${demoState}`);
+          log(`State transition: ${lastDemoState} → ${demoState}`, demoState);
         }
-
         lastDemoState = demoState;
         demoPhase += 1;
         AudioEngine.updateHeartbeat(telemetry);
@@ -226,7 +281,7 @@
       AudioEngine.updateHeartbeat(telemetry);
 
       if (demoTimer) {
-        log(`Demo injection state set to ${stateName}`);
+        log(`Demo injection set to ${stateName}`, stateName);
         return { injection_state: stateName, demo: true };
       }
 
@@ -234,17 +289,15 @@
         const response = await fetch(`${backendBaseUrl}/api/inject-state/${stateName}`, {
           method: 'POST'
         });
-
         if (!response.ok) {
           throw new Error(`Failed to set injection state: ${stateName}`);
         }
-
         const payload = await response.json();
-        log(`Backend injection state set to ${payload.injection_state}`);
+        log(`Backend injection set to ${payload.injection_state}`, stateName);
         return payload;
       } catch (error) {
         startDemoMode('Backend unavailable. Demo telemetry active.');
-        log(`Demo injection state set to ${stateName}`);
+        log(`Demo injection set to ${stateName}`, stateName);
         return { injection_state: stateName, demo: true };
       }
     }
@@ -256,7 +309,7 @@
       AudioEngine.updateHeartbeat(telemetry);
 
       if (demoTimer) {
-        log('Demo injection state cleared');
+        log('Demo injection cleared', 'healthy');
         return;
       }
 
@@ -264,22 +317,28 @@
         const response = await fetch(`${backendBaseUrl}/api/inject-clear`, {
           method: 'POST'
         });
-
         if (!response.ok) {
           throw new Error('Failed to clear injection state');
         }
-
-        log('Backend injection state cleared');
+        log('Backend injection cleared', 'healthy');
       } catch (error) {
-        log('Demo injection state cleared');
+        log('Demo injection cleared', 'healthy');
       }
     }
 
     function setWsStatus(statusText) {
       wsStatusValue.textContent = statusText;
+      wsStatusValue.className = 'value';
+      if (statusText === 'connected') {
+        wsStatusValue.classList.add('connected');
+      } else if (statusText === 'connecting') {
+        wsStatusValue.classList.add('connecting');
+      } else if (statusText === 'error') {
+        wsStatusValue.classList.add('error');
+      }
       wsConnected = statusText === 'connected';
       if (statusText === 'connecting') {
-        connectWsBtn.textContent = 'Connecting...';
+        connectWsBtn.textContent = 'Connecting…';
       } else {
         connectWsBtn.textContent = wsConnected ? 'Disconnect Backend' : 'Connect to Backend';
       }
@@ -306,10 +365,10 @@
         onStatus: (status) => {
           if (status.status === 'connected') {
             setWsStatus('connected');
-            log(`WebSocket connected: ${status.url}`);
+            log(`WebSocket connected: ${status.url}`, 'healthy');
           } else if (status.status === 'error') {
             setWsStatus('error');
-            log('WebSocket error');
+            log('WebSocket error', 'power-throttled');
             startDemoMode('Live backend error. Demo telemetry active.');
           } else {
             setWsStatus('disconnected');
@@ -319,7 +378,7 @@
           }
         },
         onOpen: () => {
-          log('WebSocket handshake complete');
+          log('WebSocket handshake complete', 'healthy');
         },
         onTelemetry: (telemetry) => {
           updateMetrics(telemetry);
@@ -330,7 +389,7 @@
           log(`WebSocket event: ${eventName}${details}`);
         },
         onError: () => {
-          log('WebSocket transport error');
+          log('WebSocket transport error', 'power-throttled');
         }
       });
     }
@@ -363,14 +422,14 @@
       AudioEngine.startHeartbeat();
       AudioEngine.updateHeartbeat({ computeUtil: 0, memBandwidthPct: 0, powerW: 0, state: 'healthy' });
       updateMetrics({ computeUtil: 0, memBandwidthPct: 0, powerW: 0 });
-      log('startHeartbeat() — GPU hum running');
+      log('Heartbeat started — GPU hum active', 'healthy');
     });
 
     document.getElementById('stop-hum-btn').addEventListener('click', () => {
       AudioEngine.stopHeartbeat();
       clearInjectionState().catch((error) => log(error.message));
       updateMetrics({ computeUtil: 0, memBandwidthPct: 0, powerW: 0 });
-      log('stopHeartbeat() — GPU hum stopped');
+      log('Heartbeat stopped — GPU hum silent');
     });
 
     injectHealthyBtn.addEventListener('click', () => {
@@ -391,27 +450,27 @@
 
     document.getElementById('issue-detected-btn').addEventListener('click', () => {
       AudioEngine.playIssueDetected();
-      log('playIssueDetected() — (~4.5s) heads-up, mid-range ascending tones');
+      log('Issue detected — heads-up alert triggered', 'memory-bound');
     });
 
     document.getElementById('processing-btn').addEventListener('click', () => {
       AudioEngine.playProcessing();
-      log('playProcessing() — (~4.5s) triangle pulse sequence, rising pitch');
+      log('Processing — triangle pulse sequence active', 'comms-bound');
     });
 
     document.getElementById('success-btn').addEventListener('click', () => {
       AudioEngine.playSuccess();
-      log('playSuccess() — (~4.5s) bright ascending arpeggio C5-E5-G5-C6');
+      log('Success — ascending arpeggio C5-E5-G5-C6', 'healthy');
     });
 
     document.getElementById('failed-btn').addEventListener('click', () => {
       AudioEngine.playFailed();
-      log('playFailed() — (~2s) low dissonant square-wave wobble');
+      log('Failed — low dissonant alert', 'power-throttled');
     });
 
     document.getElementById('human-btn').addEventListener('click', () => {
       AudioEngine.playHumanInterventionRequired();
-      log('playHumanInterventionRequired() — (~4.5s) descending melody + double-blip');
+      log('Human intervention required — descending alert', 'power-throttled');
     });
 
     document.getElementById('connect-ws-btn').addEventListener('click', () => {
@@ -422,7 +481,6 @@
         log('Disconnected from backend');
         return;
       }
-
       connectBackend();
     });
 
